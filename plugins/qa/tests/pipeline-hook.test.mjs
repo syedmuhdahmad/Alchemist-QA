@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HOOK = fileURLToPath(new URL('../skills/pipeline/scripts/hook.mjs', import.meta.url));
+const CLI = fileURLToPath(new URL('../skills/pipeline/scripts/pipeline.mjs', import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL('../hooks/hooks.json', import.meta.url));
 
 const usage = (tokens) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: { input_tokens: tokens, output_tokens: 0 } } });
@@ -76,6 +77,77 @@ test('the specialist that owns the stage is sent back with what is missing, at m
 test('another agent, or one working a parallel stage, is never sent back', () => {
   assert.equal(run(project(), { hook_event_name: 'SubagentStop', agent_type: 'qa:test-manager' }), null);
   assert.equal(run(project({ stage: 'automate' }), { hook_event_name: 'SubagentStop', agent_type: 'qa:automation-engineer' }), null);
+});
+
+test('the read-only reviewer returns once and the lead must still record the outcome', () => {
+  const root = project({ stage: 'review' });
+  const reviewer = { agent_type: 'qa:test-reviewer', agent_id: 'r1', agent_transcript_path: join(root, 'agent.jsonl') };
+  const brief = run(root, { ...reviewer, hook_event_name: 'SubagentStart' }).hookSpecificOutput.additionalContext;
+  assert.match(brief, /lead, who records the outcome/);
+  assert.equal(run(root, { ...reviewer, hook_event_name: 'SubagentStop' }), null);
+  assert.deepEqual(state(root).running, []);
+  assert.equal(state(root).stages.review.tokens, 1200);
+  assert.equal(state(root).stages.review.sent_back, undefined);
+  assert.match(run(root, { hook_event_name: 'Stop' }).reason, /stage review.*qa\/state\/12.md/);
+  writeFileSync(join(root, 'qa/state/12.md'), '- 10:07 qa:test-reviewer, pass\n');
+  assert.match(run(root, { hook_event_name: 'Stop' }).reason, /stage report/);
+});
+
+for (const schedule of ['overlapping', 'staggered']) {
+  test(`parallel automation waits for the lead's next with ${schedule} starts`, () => {
+    const root = project({
+      stage: 'automate',
+      files: {
+        'qa/cases/12.md': '---\nwork_item: "#12"\n---\n| Id | Technique | Risk |\n| --- | --- | --- |\n| TC-12-01 | boundary | R-12-1 |\n',
+        'src/promo.test.ts': "it('TC-12-01', () => {});",
+        'second.jsonl': usage(200),
+      },
+    });
+    const engineer = (event, id) => run(root, {
+      hook_event_name: event, agent_type: 'qa:automation-engineer', agent_id: id, agent_transcript_path: join(root, `${id}.jsonl`),
+    });
+    const start = (id) => {
+      const brief = engineer('SubagentStart', id).hookSpecificOutput.additionalContext;
+      assert.match(brief, /stage automate.*assigned capability/);
+      assert.doesNotMatch(brief, /advance/);
+    };
+    start('agent');
+    if (schedule === 'overlapping') start('second');
+    assert.equal(engineer('SubagentStop', 'agent'), null);
+    assert.equal(state(root).stage, 'automate');
+    if (schedule === 'staggered') start('second');
+    assert.equal(engineer('SubagentStop', 'second'), null);
+    assert.deepEqual(state(root).running, []);
+    assert.equal(state(root).stage, 'automate');
+    assert.equal(state(root).stages.automate.tokens, 1400);
+
+    const next = spawnSync('node', [CLI, 'next', '--file', '12', '--root', root], { encoding: 'utf8' });
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(state(root).stage, 'triage');
+    assert.equal(state(root).stages.triage.tokens, 0);
+  });
+}
+
+test('a repair agent gets its own packet without instructions for the current specialist', () => {
+  const root = project({ stage: 'review' });
+  const input = { agent_type: 'qa:test-analyst' };
+  const brief = run(root, { ...input, hook_event_name: 'SubagentStart' }).hookSpecificOutput.additionalContext;
+  assert.match(brief, /#12.*stage review/);
+  assert.doesNotMatch(brief, /qa:test-reviewer/);
+  assert.equal(run(root, { ...input, hook_event_name: 'SubagentStop' }), null);
+  assert.deepEqual(state(root).running, []);
+});
+
+test('without unique agent ids, a return accounts for one engineer at a time', () => {
+  const root = project({ stage: 'automate' });
+  const engineer = (event) => run(root, { hook_event_name: event, agent_type: 'qa:automation-engineer' });
+  engineer('SubagentStart');
+  engineer('SubagentStart');
+  engineer('SubagentStop');
+  assert.equal(state(root).running.length, 1);
+  assert.equal(run(root, { hook_event_name: 'Stop' }), null);
+  engineer('SubagentStop');
+  assert.deepEqual(state(root).running, []);
 });
 
 test('at L1 the session driving the pipeline is sent on; another session, or L0, is not', () => {

@@ -122,7 +122,7 @@ function testFiles(root, dir = root) {
 }
 
 /** Case id -> test file paths (relative to root) that name it. */
-function testsByCase(root) {
+export function testsByCase(root) {
   const byCase = new Map();
   for (const file of testFiles(root)) {
     const path = relative(root, file);
@@ -215,6 +215,24 @@ function assumptionsByItem(root) {
   return byItem;
 }
 
+/** Parse one case sheet independently of test results, defects and other work items. */
+export function parseCases(text) {
+  const front = parseFrontmatter(text);
+  const notAutomated = front.not_automated ?? {};
+  const cases = tableRows(text)
+    .filter((row) => /^TC-/.test(row[0]))
+    .map(([id, technique, riskCell, basisCell]) => {
+      const entry = { id, technique };
+      const risk = riskCell?.match(/R-[A-Za-z0-9-]+-\d+/)?.[0];
+      if (risk) entry.risk = risk;
+      const restsOn = [...new Set(basisCell?.match(ASSUMPTION_ID) ?? [])];
+      if (restsOn.length > 0) entry.rests_on = restsOn;
+      if (notAutomated[id]) entry.not_automated = notAutomated[id];
+      return entry;
+    });
+  return { work_item: front.work_item, cases };
+}
+
 /** The trace for every work item that has a cases file or a register section. */
 export function buildTrace(root) {
   const risks = readRisks(root);
@@ -226,27 +244,17 @@ export function buildTrace(root) {
 
   for (const file of filesIn(join(root, 'qa/cases'), /\.md$/)) {
     const text = read(file);
-    const front = parseFrontmatter(text);
-    const notAutomated = front.not_automated ?? {};
-    const cases = tableRows(text)
-      .filter((row) => /^TC-/.test(row[0]))
-      .map(([id, technique, riskCell, basisCell]) => {
-        const entry = { id, technique };
-        const risk = riskCell?.match(/R-[A-Za-z0-9-]+-\d+/)?.[0];
-        if (risk) entry.risk = risk;
-        const restsOn = [...new Set(basisCell?.match(ASSUMPTION_ID) ?? [])];
-        if (restsOn.length > 0) entry.rests_on = restsOn;
-        if (notAutomated[id]) entry.not_automated = notAutomated[id];
-        entry.tests = (tests.get(id) ?? []).map((path) => {
-          const test = { path, result: results.get(id) ?? 'not-run' };
-          if (test.result === 'failed' && defects.has(id)) test.defect = defects.get(id);
-          return test;
-        });
-        return entry;
+    const { work_item, cases } = parseCases(text);
+    for (const entry of cases) {
+      entry.tests = (tests.get(entry.id) ?? []).map((path) => {
+        const test = { path, result: results.get(entry.id) ?? 'not-run' };
+        if (test.result === 'failed' && defects.has(entry.id)) test.defect = defects.get(entry.id);
+        return test;
       });
-    const entry = { work_item: front.work_item, risks: risks.get(front.work_item) ?? [] };
-    if (assumptions.has(front.work_item)) entry.assumptions = assumptions.get(front.work_item);
-    items.set(front.work_item, { ...entry, cases });
+    }
+    const entry = { work_item, risks: risks.get(work_item) ?? [] };
+    if (assumptions.has(work_item)) entry.assumptions = assumptions.get(work_item);
+    items.set(work_item, { ...entry, cases });
   }
   for (const [item, itemRisks] of risks) {
     if (!items.has(item)) items.set(item, { work_item: item, risks: itemRisks, cases: [] });

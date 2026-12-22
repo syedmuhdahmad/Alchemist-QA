@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { slimRun } from '../../traceability/scripts/runs.mjs';
-import { buildTrace, coverage, parseFrontmatter, SLIM_FORMAT } from '../../traceability/scripts/trace.mjs';
+import { parseCases, parseFrontmatter, SLIM_FORMAT, testsByCase } from '../../traceability/scripts/trace.mjs';
 
 const read = (root, path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null);
 const result = (missing, waiting) => ({ met: missing.length === 0 && !waiting, missing, ...(waiting && { waiting }) });
@@ -98,13 +98,26 @@ export const CHECKS = {
   },
 
   'cases-automated': ({ root, item, file }) => {
-    if (read(root, `qa/cases/${file}.md`) === null) return result([absent(`qa/cases/${file}.md`)]);
-    const trace = buildTrace(root);
-    // With no cases under the item, there would be no gaps to report: that is not done.
-    if (!trace.items.some((entry) => entry.work_item === item && entry.cases.length > 0)) {
+    const path = `qa/cases/${file}.md`;
+    const text = read(root, path);
+    if (text === null) return result([absent(path)]);
+    // Use the trace's live case and test readers. Run history and defects cannot change this check.
+    const sheet = parseCases(text);
+    if (sheet.work_item !== item || !sheet.cases.length) {
       return result([`the trace has no cases for ${item}: check work_item in qa/cases/${file}.md`]);
     }
-    return result(coverage(trace, item).cases_without_tests.map((id) => `${id} has no test and no not_automated reason`));
+    const tests = testsByCase(root);
+    const gaps = sheet.cases.filter((entry) => !entry.not_automated && !tests.has(entry.id));
+    if (!gaps.length) return result([]);
+    const priority = new Map([['high', 0], ['medium', 1], ['low', 2]]);
+    const ranks = new Map((registerRows(root, item) ?? []).map((row) => [row[0], priority.get(row[4]?.toLowerCase())]));
+    gaps.sort((a, b) => (ranks.get(a.risk) ?? 3) - (ranks.get(b.risk) ?? 3));
+    const shown = 5;
+    if (gaps.length > shown) {
+      const first = gaps.slice(0, shown).map((entry) => entry.id).join(', ');
+      return result([`${gaps.length} cases in ${path} have no test and no not_automated reason. First by risk: ${first}, plus ${gaps.length - shown} more`]);
+    }
+    return result(gaps.map(({ id }) => `${id} has no test and no not_automated reason`));
   },
 
   'failures-classed': ({ root }) => {

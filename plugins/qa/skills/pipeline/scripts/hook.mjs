@@ -6,7 +6,7 @@
  * nothing, so a hook never breaks a session.
  *   SessionStart   tells the session where the engagement stands, so it resumes there
  *   SubagentStart  gives a specialist the stage and the paths of the work item's files
- *   SubagentStop   sends the stage's own specialist back with what is missing, at most twice
+ *   SubagentStop   retries missing specialist outputs at most twice, leaves parallel checks to the lead
  *   Stop           at autonomy L1 or above, sends the session that drives the pipeline on to the next stage
  *   PreCompact     checkpoints the state
  *   SessionEnd     for the session that drives the pipeline, adds a ledger line with time and tokens per stage to
@@ -117,26 +117,44 @@ function handleLocked(root, input) {
   if (event === 'SessionStart') {
     return context(event, `Alchemist-QA: ${describe(root, state, manifest)} Resume there with the pipeline skill's \`next\`.`);
   }
+  const stage = manifest.pipelines[state.pipeline].stages.find((candidate) => candidate.id === state.stage);
+  const owns = stage.agent === agentName(input.agent_type);
   if (event === 'SubagentStart') {
     // Remember the specialist, so Stop waits for it instead of spending the stage's attempts.
     saveState(root, { ...state, running: [...stillRunning(state, now), { id: input.agent_id ?? input.agent_type, started: now }] });
     const files = paths(root, state).join(', ');
-    return context(event, `Alchemist-QA: ${describe(root, state, manifest)} Work item files: ${files}.`);
+    // A repair or a progress report can belong to a different role. Its packet sets the task.
+    let brief = `Engagement ${state.item}, stage ${stage.id}.`;
+    if (owns && stage.parallel) {
+      brief += ' Cover your assigned capability in risk order. Return the run path and any failures.';
+    } else if (owns) {
+      brief = describe(root, state, manifest);
+    }
+    return context(event, `Alchemist-QA: ${brief} Work item files: ${files}.`);
   }
   if (event === 'SubagentStop') {
     const counted = countTokens(state, input.agent_transcript_path);
-    const { state: current, missing } = advance(root, counted, manifest, now);
-    const stage = manifest.pipelines[current.pipeline].stages.find((candidate) => candidate.id === current.stage);
+    const id = input.agent_id ?? input.agent_type;
+    // Without an agent id, several engineers can share the same fallback name.
+    const remaining = stillRunning(counted, now);
+    const index = remaining.findIndex((running) => running.id === id);
+    if (index !== -1) remaining.splice(index, 1);
+    // Only the lead can write the review ledger, after the read-only reviewer returns.
+    // An empty running list can mean the next engineer hasn't started yet.
+    // The lead runs `next` once every call in the parallel batch has returned.
+    if (!owns || stage.parallel || stage.exit.includes('review-recorded')) {
+      saveState(root, { ...counted, running: remaining });
+      return null;
+    }
+    const assessment = advance(root, counted, manifest, now);
+    const current = assessment.state;
     const entry = current.stages[current.stage];
-    // `advance` leaves a pipeline running only at a stage whose checks are not met.
-    const owns = current.status === 'running' && !stage.parallel && stage.agent === agentName(input.agent_type);
-    if (owns && (entry.sent_back ?? 0) < SEND_BACK) {
+    if (current.status === 'running' && current.stage === stage.id && (entry.sent_back ?? 0) < SEND_BACK) {
       entry.sent_back = (entry.sent_back ?? 0) + 1;
       saveState(root, current);
-      return { decision: 'block', reason: `Stage ${stage.id} of ${current.item} is not done. Missing: ${missing.join('; ')}. Finish it before you return.` };
+      return { decision: 'block', reason: `${describe(root, current, manifest, assessment)} Finish the missing work before you return.` };
     }
-    const id = input.agent_id ?? input.agent_type;
-    saveState(root, { ...current, running: stillRunning(current, now).filter((running) => running.id !== id) });
+    saveState(root, { ...current, running: remaining });
     return null;
   }
   if (event === 'Stop') {

@@ -18,8 +18,8 @@ A script carries a work item through the stages in `plugins/qa/pipelines.yaml`, 
    node "${CLAUDE_SKILL_DIR}/scripts/pipeline.mjs" start feature --item '<work item id>' --file <file>
    ```
 
-2. It prints the stage the work item is at: the agent, the skill, the checks that end the stage, and what is still missing. Hand that stage to its agent. Running `start` again resumes the engagement and resets nothing; it never restarts a stopped one.
-3. After each step, run:
+2. Hand the stage to the named agent. Analysis starts with the first missing step and covers the remaining steps in one call. Automation lists up to five gaps in risk order. Use the whole case sheet for the assigned capability. Running `start` again resumes the engagement and never restarts a stopped one.
+3. After each step, or once all parallel calls return, run:
 
    ```bash
    node "${CLAUDE_SKILL_DIR}/scripts/pipeline.mjs" next --file <file>
@@ -36,4 +36,4 @@ A script carries a work item through the stages in `plugins/qa/pipelines.yaml`, 
 - Quote the work item id: `--item '#12'`. Unquoted, the shell reads `#12` as a comment and the id is lost.
 - A stage is done only when its checks hold on disk. Produce the file a check names; never edit the state file to move on.
 - The testware review stage checks your ledger: add a line to `qa/state/<file>.md` that names `qa:test-reviewer` and the review's outcome, such as "6. Review: qa:test-reviewer, no blocking finding".
-- At autonomy L1 or above in `qa/profile.yaml`, the Stop hook sends you on to the next stage, at most three times per stage. At L0 you are never sent on: run `next` and carry on. At any level, a specialist that returns with its stage's output missing is sent back, at most twice.
+- At autonomy L1 or above in `qa/profile.yaml`, the Stop hook sends you on at most three times per stage. At L0, stop after the requested step. At any level, a specialist can be sent back twice for missing files it owns. Parallel engineers and the read-only reviewer return to the lead directly.
