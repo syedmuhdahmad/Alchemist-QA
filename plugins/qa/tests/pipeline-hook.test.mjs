@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HOOK = fileURLToPath(new URL('../skills/pipeline/scripts/hook.mjs', import.meta.url));
+const CLI = fileURLToPath(new URL('../skills/pipeline/scripts/pipeline.mjs', import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL('../hooks/hooks.json', import.meta.url));
 
 const usage = (tokens) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: { input_tokens: tokens, output_tokens: 0 } } });
@@ -92,30 +93,40 @@ test('the read-only reviewer returns once and the lead must still record the out
   assert.match(run(root, { hook_event_name: 'Stop' }).reason, /stage report/);
 });
 
-test('parallel automation waits for the last return before advancing or charging tokens to triage', () => {
-  const root = project({
-    stage: 'automate',
-    files: {
-      'qa/cases/12.md': '---\nwork_item: "#12"\n---\n| Id | Technique | Risk |\n| --- | --- | --- |\n| TC-12-01 | boundary | R-12-1 |\n',
-      'src/promo.test.ts': "it('TC-12-01', () => {});",
-      'second.jsonl': usage(200),
-    },
+for (const schedule of ['overlapping', 'staggered']) {
+  test(`parallel automation waits for the lead's next with ${schedule} starts`, () => {
+    const root = project({
+      stage: 'automate',
+      files: {
+        'qa/cases/12.md': '---\nwork_item: "#12"\n---\n| Id | Technique | Risk |\n| --- | --- | --- |\n| TC-12-01 | boundary | R-12-1 |\n',
+        'src/promo.test.ts': "it('TC-12-01', () => {});",
+        'second.jsonl': usage(200),
+      },
+    });
+    const engineer = (event, id) => run(root, {
+      hook_event_name: event, agent_type: 'qa:automation-engineer', agent_id: id, agent_transcript_path: join(root, `${id}.jsonl`),
+    });
+    const start = (id) => {
+      const brief = engineer('SubagentStart', id).hookSpecificOutput.additionalContext;
+      assert.match(brief, /stage automate.*assigned capability/);
+      assert.doesNotMatch(brief, /advance/);
+    };
+    start('agent');
+    if (schedule === 'overlapping') start('second');
+    assert.equal(engineer('SubagentStop', 'agent'), null);
+    assert.equal(state(root).stage, 'automate');
+    if (schedule === 'staggered') start('second');
+    assert.equal(engineer('SubagentStop', 'second'), null);
+    assert.deepEqual(state(root).running, []);
+    assert.equal(state(root).stage, 'automate');
+    assert.equal(state(root).stages.automate.tokens, 1400);
+
+    const next = spawnSync('node', [CLI, 'next', '--file', '12', '--root', root], { encoding: 'utf8' });
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(state(root).stage, 'triage');
+    assert.equal(state(root).stages.triage.tokens, 0);
   });
-  const engineer = (event, id) => run(root, {
-    hook_event_name: event, agent_type: 'qa:automation-engineer', agent_id: id, agent_transcript_path: join(root, `${id}.jsonl`),
-  });
-  for (const id of ['agent', 'second']) {
-    const brief = engineer('SubagentStart', id).hookSpecificOutput.additionalContext;
-    assert.match(brief, /assigned capability/);
-    assert.doesNotMatch(brief, /advance/);
-  }
-  assert.equal(engineer('SubagentStop', 'agent'), null);
-  assert.equal(state(root).stage, 'automate');
-  assert.equal(engineer('SubagentStop', 'second'), null);
-  assert.equal(state(root).stage, 'triage');
-  assert.equal(state(root).stages.automate.tokens, 1400);
-  assert.equal(state(root).stages.triage.tokens, 0);
-});
+}
 
 test('a repair agent gets its own packet without instructions for the current specialist', () => {
   const root = project({ stage: 'review' });

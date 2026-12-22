@@ -6,7 +6,7 @@
  * nothing, so a hook never breaks a session.
  *   SessionStart   tells the session where the engagement stands, so it resumes there
  *   SubagentStart  gives a specialist the stage and the paths of the work item's files
- *   SubagentStop   retries missing specialist outputs at most twice, checks parallel work after the last return
+ *   SubagentStop   retries missing specialist outputs at most twice, leaves parallel checks to the lead
  *   Stop           at autonomy L1 or above, sends the session that drives the pipeline on to the next stage
  *   PreCompact     checkpoints the state
  *   SessionEnd     for the session that drives the pipeline, adds a ledger line with time and tokens per stage to
@@ -140,15 +140,16 @@ function handleLocked(root, input) {
     const index = remaining.findIndex((running) => running.id === id);
     if (index !== -1) remaining.splice(index, 1);
     // Only the lead can write the review ledger, after the read-only reviewer returns.
-    // A partial parallel batch cannot settle coverage, and its tokens still belong to this stage.
-    if (!owns || stage.exit.includes('review-recorded') || (stage.parallel && remaining.length)) {
+    // An empty running list can mean the next engineer hasn't started yet.
+    // The lead runs `next` once every call in the parallel batch has returned.
+    if (!owns || stage.parallel || stage.exit.includes('review-recorded')) {
       saveState(root, { ...counted, running: remaining });
       return null;
     }
     const assessment = advance(root, counted, manifest, now);
     const current = assessment.state;
     const entry = current.stages[current.stage];
-    if (current.status === 'running' && current.stage === stage.id && !stage.parallel && (entry.sent_back ?? 0) < SEND_BACK) {
+    if (current.status === 'running' && current.stage === stage.id && (entry.sent_back ?? 0) < SEND_BACK) {
       entry.sent_back = (entry.sent_back ?? 0) + 1;
       saveState(root, current);
       return { decision: 'block', reason: `${describe(root, current, manifest, assessment)} Finish the missing work before you return.` };
