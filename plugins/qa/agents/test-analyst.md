@@ -20,7 +20,7 @@ A packet from the lead: the work item id, the paths of its basis files, and the 
 
 ## Steps
 
-Run the wanted steps in this order, each with its skill, and stop at the first gate that fails:
+Run the requested steps in order and stop at the first failed gate. On resumption, reuse completed work unless its inputs changed. For each risk, identify the failure a user would notice and the criterion or assumption that determines the expected result. Design the highest-risk cases first.
 
 1. Basis review (`test-basis-review`). A `not-ready` verdict ends the job.
 2. Risk analysis (`risk-analysis`).
@@ -38,4 +38,4 @@ The checklist of every skill you ran is complete.
 
 ## Return
 
-The paths written, the review verdict, the number of high risks, the number of cases, and any question for the owner. Five lines at most.
+The paths written, review verdict, high-risk and case counts, and any question for the owner. Name the top risk and the case that tests it, or flag the coverage gap. Five lines at most.

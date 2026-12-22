@@ -134,12 +134,15 @@ function applies(root, state, stage) {
 /** The stage's exit checks together: what is missing, and why it waits, if it does. */
 export function evaluate(root, state, stage) {
   const context = { root, item: state.item, file: state.file };
-  const results = stage.exit.map((name) => CHECKS[name](context));
-  return {
-    met: results.every((check) => check.met),
-    missing: results.flatMap((check) => check.missing),
-    waiting: results.find((check) => check.waiting)?.waiting,
-  };
+  const missing = [];
+  let firstGap;
+  for (const name of stage.exit) {
+    const check = CHECKS[name](context);
+    if (check.waiting) return { met: false, missing: [], waiting: check.waiting };
+    if (!check.met) firstGap ??= name;
+    missing.push(...check.missing);
+  }
+  return { met: !firstGap, missing, firstGap };
 }
 
 export function startPipeline(root, { pipeline, item, file, now }, manifest = loadPipelines()) {
@@ -169,22 +172,18 @@ export function advance(root, state, manifest = loadPipelines(), now = new Date(
   const next = structuredClone(state);
   if (next.status === 'done' || next.status === 'stopped') return { state: next, missing: [] };
   const stages = stagesOf(manifest, next);
-  let missing = [];
+  let assessment;
   next.status = 'running';
   delete next.reason;
   for (;;) {
     const index = stages.findIndex((stage) => stage.id === next.stage);
-    const result = evaluate(root, next, stages[index]);
-    if (result.waiting) {
+    assessment = evaluate(root, next, stages[index]);
+    if (assessment.waiting) {
       next.status = 'waiting';
-      next.reason = result.waiting;
-      missing = result.missing;
+      next.reason = assessment.waiting;
       break;
     }
-    if (!result.met) {
-      missing = result.missing;
-      break;
-    }
+    if (!assessment.met) break;
     next.stages[next.stage].finished = now;
     const following = stages.slice(index + 1).find((stage) => applies(root, next, stage));
     if (!following) {
@@ -196,36 +195,43 @@ export function advance(root, state, manifest = loadPipelines(), now = new Date(
   }
   next.updated = now;
   saveState(root, next);
-  return { state: next, missing };
+  return { state: next, ...assessment };
 }
 
 /** One paragraph on where the engagement is and what its current stage still needs. */
-export function describe(root, state, manifest = loadPipelines(), missing) {
+export function describe(root, state, manifest = loadPipelines(), assessment) {
   const name = `Engagement ${state.item} (${state.pipeline} pipeline)`;
   if (state.status === 'done') return `${name} is done: every stage passed its exit checks.`;
   const stages = stagesOf(manifest, state);
   const index = stages.findIndex((stage) => stage.id === state.stage);
   const stage = stages[index];
+  const check = assessment ?? evaluate(root, state, stage);
   // Told from the files, never from the reason stored in the state: the state is committed with the project.
-  if (state.status === 'waiting') {
-    const why = evaluate(root, state, stage).waiting ?? 'it may be able to go on: run `next` to check';
+  if (state.status === 'waiting' || (state.status === 'running' && check.waiting)) {
+    const why = check.waiting ?? 'it may be able to go on: run `next` to check';
     return `${name} is waiting at stage ${state.stage}: ${why}.`;
   }
-  const needs = missing ?? evaluate(root, state, stage).missing;
+  const needs = check.missing;
   if (state.status === 'stopped') {
     return `${name} stopped at stage ${state.stage}: it did not finish after ${MAX_ATTEMPTS} attempts. Missing: ${needs.join('; ') || 'nothing'}.`;
   }
-  const skill = stage.method ? ` with skill ${stage.method}` : '';
+  if (check.met) return `${name} has met the checks for stage ${stage.id}. Run \`next\` to advance.`;
+  const method = { 'register-section': 'risk-analysis', cases: 'test-design-blackbox' }[check.firstGap] ?? stage.method;
+  const skill = method ? ` with skill ${method}` : '';
   const parallel = stage.parallel ? ', one per capability in qa/profile.yaml, in parallel' : '';
+  const review = check.firstGap === 'review-recorded'
+    ? ' Review every high-risk case and sample medium-risk cases. Return findings to the lead, who records the outcome.'
+    : '';
   return (
     `${name} is at stage ${stage.id} (${index + 1} of ${stages.length}): agent qa:${stage.agent}${skill}${parallel}. ` +
-    `Done when these checks hold: ${stage.exit.join(', ')}. Missing: ${needs.length ? needs.join('; ') : 'nothing'}.`
+    `Missing: ${needs.join('; ')}.${review}`
   );
 }
 
 /** Whether the Stop hook sends the lead on: only at autonomy L1 or above, and at most MAX_ATTEMPTS times per stage. */
 export function continueDecision(root, state, manifest = loadPipelines(), { autonomy, now = new Date().toISOString() }) {
-  const { state: current, missing } = advance(root, state, manifest, now);
+  const assessment = advance(root, state, manifest, now);
+  const { state: current, missing } = assessment;
   if (current.status !== 'running' || !CONTINUING.includes(autonomy)) return { block: false };
   const entry = current.stages[current.stage];
   if ((entry.attempts ?? 0) >= MAX_ATTEMPTS) {
@@ -238,7 +244,7 @@ export function continueDecision(root, state, manifest = loadPipelines(), { auto
   saveState(root, current);
   return {
     block: true,
-    reason: `Alchemist-QA pipeline (autonomy ${autonomy}): ${describe(root, current, manifest, missing)} Carry on with this stage now, then run the pipeline skill's \`next\`.`,
+    reason: `Alchemist-QA pipeline (autonomy ${autonomy}): ${describe(root, current, manifest, assessment)} Carry on with this stage now, then run the pipeline skill's \`next\`.`,
   };
 }
 
@@ -273,6 +279,12 @@ function main(args) {
   };
   const root = resolve(option('--root') ?? '.');
   const [command, pipeline] = args;
+  const manifest = loadPipelines();
+  const showNext = (state) => {
+    const assessment = advance(root, state, manifest);
+    console.log(describe(root, assessment.state, manifest, assessment));
+    return 0;
+  };
   const fail = (message) => {
     console.error(message);
     return 2;
@@ -284,10 +296,8 @@ function main(args) {
     if (!ITEM.test(item) || !FILE.test(file)) return fail('--item and --file take a work item id and its file name, such as #12 and 12');
     try {
       return withStateLock(root, () => {
-        const started = startPipeline(root, { pipeline, item, file, now: new Date().toISOString() });
-        const { state, missing } = advance(root, started);
-        console.log(describe(root, state, loadPipelines(), missing));
-        return 0;
+        const started = startPipeline(root, { pipeline, item, file, now: new Date().toISOString() }, manifest);
+        return showNext(started);
       });
     } catch (error) {
       return fail(error.message);
@@ -297,20 +307,18 @@ function main(args) {
     const file = option('--file');
     try {
       return withStateLock(root, () => {
-        const current = file ? readState(root, file) : activeState(root);
+        const current = file ? readState(root, file, manifest) : activeState(root, manifest);
         if (!current) return fail(file ? `no pipeline state for ${file}` : 'no pipeline is running');
-        const { state, missing } = advance(root, current);
-        console.log(describe(root, state, loadPipelines(), missing));
-        return 0;
+        return showNext(current);
       });
     } catch (error) {
       return fail(error.message);
     }
   }
   if (command === 'status') {
-    const states = allStates(root, loadPipelines());
+    const states = allStates(root, manifest);
     if (states.length === 0) console.log('no pipeline has been started');
-    for (const state of states) console.log(describe(root, state));
+    for (const state of states) console.log(describe(root, state, manifest));
     return 0;
   }
   return fail('usage: pipeline.mjs start|next|status (see the header of this file)');

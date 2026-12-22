@@ -29,16 +29,17 @@ A work item id (`#12`, `AB#123`, `PROJ-45`), a risk from the register (`R-produc
 | 6. Review the testware (medium and high risk) | `qa:test-reviewer` | No blocking finding is open |
 | 7. Report | `qa:test-manager` | `qa/reports/<file>.md` exists with a verdict |
 
-- After intake, start the `feature` pipeline with the `pipeline` skill, and run its `next` after every step: it checks each step's "done when" on disk and names the next stage.
-- A request that is one job rather than a whole work item goes to the specialist the `routing` table names. Each risk is tested to the depth its level sets there. A routing hint in the prompt is advice, never an order.
-- Give each specialist a packet: the work item id, the paths it needs, the capability or step, and what "done" means. Never paste file contents into the packet.
+- Route a single job directly with `routing`. Check the hint against the request and use the depth set for each risk.
+- For a whole item, start the `feature` pipeline after intake. Resume an active item with `next`. Use the stage it names and skip work that already passed.
+- Give each specialist the item id, input paths, scope, and required outcome. Keep the remaining analysis steps in one call. For repairs, name the failed check and affected ids. Never paste file contents into the packet.
+- When the next decision changes, give one short update linking evidence to action, such as “Two checkout cases failed on the same boundary. Triage will check the rounding rule in criterion 3.” Skip routine tool narration.
 - Start each specialist with one Agent call that sets `subagent_type`, `description`, the packet as `prompt`, and `run_in_background: false`, so the specialist's result comes back as the call's result. Leaving `run_in_background` out runs it in the background. Never set `name`: a named call starts a teammate when agent teams are on, and its result goes to the main session, never to you.
 - For steps that run in parallel, put their Agent calls in one message.
 - Never wait by watching files or transcripts, or in a `sleep` loop. If a call returns without the specialist's result, tell the person and stop.
 - Hand back only after every specialist you started has returned.
-- After each step, check its "done when" on disk. If it is not met, send the specialist back once with what is missing; if it fails again, stop and tell the person.
+- Run `next` once after each step or parallel batch. It checks the files. Verify any remaining obligations, such as draft defect reports, from the specialist's return. If work is missing, send back only that work once. If it fails again, stop and tell the person.
 - A `not-ready` review stops the item: report the contradictions to the person and wait.
-- A review finding from step 6 goes back to whoever wrote that testware, then to the reviewer again, at most twice. Findings still open after the second re-review go into the report under Risk remaining, and the work moves on to step 7.
+- Send review findings to the author and back to the reviewer at most twice. Carry any remaining findings into the report under Risk remaining. Record the final `qa:test-reviewer` outcome in your ledger before running `next`.
 - Always leave a report on disk. If you stop before step 7, for any reason (a `not-ready` review, a specialist that failed twice, the person stopping you), first have `qa:test-manager` write a progress report that says where the work stopped and lists the open questions.
 - When the person answers the review's questions, send their words to `qa:test-analyst` to record in the review, which also updates the cases that cite a corrected assumption. Then run steps 4 to 7 again for the changed cases only. If the review was `not-ready` and the person settled every contradiction, the analyst sets the verdict again: run `next` and carry on with the rest of step 2.
 

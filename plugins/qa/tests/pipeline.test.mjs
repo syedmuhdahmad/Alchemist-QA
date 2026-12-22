@@ -122,6 +122,47 @@ test('the automation check fails when the trace has no cases for the work item',
   assert.match(CHECKS['cases-automated'](ctx(root)).missing[0] ?? '', /no cases for #12/);
 });
 
+test('analysis resumes with the skill for the first unmet check, including after a partial return', () => {
+  const { root, write } = project();
+  write('basis');
+  const start = cli(root, 'start', 'feature', '--item', '#12', '--file', '12');
+  assert.match(start.stdout, /qa:test-analyst with skill test-basis-review/);
+  write('review');
+  assert.match(cli(root, 'next').stdout, /qa:test-analyst with skill risk-analysis/);
+  write('register');
+  const status = cli(root, 'status').stdout;
+  assert.match(status, /qa:test-analyst with skill test-design-blackbox/);
+  assert.doesNotMatch(status, /test-basis-review|risk-analysis/);
+  write('cases');
+  assert.match(cli(root, 'status').stdout, /met the checks.*next/);
+});
+
+test('automation prioritises gaps by risk and checks even the cases omitted from the brief', () => {
+  const { root, write } = project({ level: 'low' });
+  ['basis', 'review', 'register', 'cases', 'plan'].forEach(write);
+  writeFileSync(join(root, FILES.register[0]), '| R-12-2 | Double charge | high | high | HIGH | Full |\n', { flag: 'a' });
+  const cases = FILES.cases[1].replace('\n---\n', '\nnot_automated:\n  TC-12-08: Visual check\n---\n');
+  const rows = [2, 3, 4, 5, 6, 7, 8].map((n) => `| TC-12-0${n} | boundary | R-12-${n === 7 ? 2 : 1} | C1 | component | x | y |\n`);
+  writeFileSync(join(root, FILES.cases[0]), cases + rows.join(''));
+  const start = cli(root, 'start', 'feature', '--item', '#12', '--file', '12');
+  assert.match(start.stdout, /7 cases .*First by risk: TC-12-07, TC-12-01, .*plus 2 more/);
+  assert.doesNotMatch(start.stdout, /TC-12-0[568]/);
+  mkdirSync(join(root, 'src'));
+  const testPath = join(root, FILES.test[0]);
+  writeFileSync(testPath, [7, 1, 2, 3, 4].map((n) => `it('TC-12-0${n}', () => {});`).join('\n'));
+  assert.match(cli(root, 'next').stdout, /stage automate.*TC-12-05.*TC-12-06/);
+  writeFileSync(testPath, "it('TC-12-05', () => {}); it('TC-12-06', () => {});", { flag: 'a' });
+  assert.match(cli(root, 'next').stdout, /stage triage/);
+});
+
+test('another case sheet for the same item cannot mask a mismatched work_item', () => {
+  const { root, write } = project();
+  ['cases', 'test'].forEach(write);
+  writeFileSync(join(root, 'qa/cases/old.md'), FILES.cases[1]);
+  writeFileSync(join(root, FILES.cases[0]), FILES.cases[1].replace('#12', '#13'));
+  assert.match(CHECKS['cases-automated'](ctx(root)).missing[0], /no cases for #12/);
+});
+
 test('triage is done only when every failure in the latest run of each capability has a class', () => {
   const { root } = project();
   mkdirSync(join(root, 'qa/runs'), { recursive: true });

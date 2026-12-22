@@ -36,7 +36,9 @@ and ask it to test an issue, such as "take #12 through testing". With no tracker
 
 In a project with `qa/profile.yaml`, a hook adds a routing hint to each prompt that matches a route in [`plugins/qa/routing.yaml`](plugins/qa/routing.yaml), such as "Write test cases for the promo code field" going to the test analyst. It matches keywords in plain code, never calls a model, and only advises: the agent still decides.
 
-With `autonomy: L1` in `qa/profile.yaml`, the lead carries a work item through the `feature` pipeline on its own: hooks check each stage's files, hand each specialist its inputs, send it back when its output is missing, and stop after three tries at one stage. At `L0`, the default, the lead runs one step per request and is never sent on to the next stage; a specialist that returns with its output missing is still sent back.
+With `autonomy: L1` in `qa/profile.yaml`, the lead carries a work item through the `feature` pipeline on its own. Hooks check each stage's files and stop after three tries at one stage. At `L0`, the default, the lead runs one step per request.
+
+Analysis resumes at the first unfinished step. The lead sees up to five missing tests in risk order, and the pipeline checks every case after the parallel engineers return. A specialist can be sent back twice for missing files they own. The read-only reviewer returns findings directly to the lead, who records the outcome.
 
 | Plugin | What it adds |
 | --- | --- |
