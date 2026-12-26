@@ -19,7 +19,7 @@
   },
   "devDependencies": {
     "ajv": "^8.17.1",
-    "markdownlint-cli2": "^0.24.1",
+    "markdownlint-cli2": "^0.25.0",
     "yaml": "^2.8.0"
   }
 }
